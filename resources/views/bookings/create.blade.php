@@ -9,14 +9,26 @@
 
     <h1 class="text-2xl font-bold text-gray-900 dark:text-white mb-6">New Booking</h1>
 
-    {{-- Date + Size/Pax --}}
+    {{-- Date Range + Size/Pax --}}
     <div class="bg-white dark:bg-gray-800 shadow-md rounded-lg p-6 mb-6">
         <form method="GET" action="{{ route('bookings.create') }}" class="space-y-4">
-            <div>
-                <label class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">Date</label>
-                <input type="date" name="date" value="{{ $date }}" required onchange="this.form.submit()"
-                       class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:text-white">
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                    <label class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">Date From</label>
+                    <input type="date" name="date_from" value="{{ $dateFrom }}" required onchange="this.form.submit()"
+                           class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:text-white">
+                </div>
+                <div>
+                    <label class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">Date To</label>
+                    <input type="date" name="date_to" value="{{ $dateTo }}" min="{{ $dateFrom }}" required onchange="this.form.submit()"
+                           class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:text-white">
+                </div>
             </div>
+            @if(count($rangeDates) > 1)
+                <p class="text-xs text-gray-500 dark:text-gray-400">
+                    Booking range: {{ count($rangeDates) }} days ({{ $rangeLabel }}). A room can only be picked when it is free on every day in the range.
+                </p>
+            @endif
             <div>
                 <label class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">Room Size</label>
                 <div class="flex flex-wrap gap-2">
@@ -42,9 +54,9 @@
         <div class="flex justify-between items-center cursor-pointer" @click="showRooms = !showRooms">
             <h2 class="text-lg font-semibold text-gray-900 dark:text-white">
                 @if($size)
-                    {{ $sizeLabel }} Rooms for {{ \Carbon\Carbon::parse($date)->format('d/m/Y') }}
+                    {{ $sizeLabel }} Rooms for {{ $rangeLabel }}
                 @else
-                    Rooms (≥ {{ $displayPax }} pax) for {{ \Carbon\Carbon::parse($date)->format('d/m/Y') }}
+                    Rooms (≥ {{ $displayPax }} pax) for {{ $rangeLabel }}
                 @endif
             </h2>
             <span class="text-gray-500 text-sm" x-text="showRooms ? '▲ Hide' : '▼ Show'"></span>
@@ -64,11 +76,13 @@
                 <tbody>
                     @foreach($rooms as $room)
                         @php
-                            $roomBookings = $existingBookings[$room->id] ?? collect();
-                            $amBooked = $roomBookings->contains(function($b) { return in_array($b->session_type, ['full_day', 'half_am']); });
-                            $pmBooked = $roomBookings->contains(function($b) { return in_array($b->session_type, ['full_day', 'half_pm']); });
+                            $availability = $roomAvailability[$room->id] ?? [];
+                            $am = $availability['half_am'] ?? ['available' => true, 'blocked_dates' => []];
+                            $pm = $availability['half_pm'] ?? ['available' => true, 'blocked_dates' => []];
+                            $full = $availability['full_day'] ?? ['available' => true, 'blocked_dates' => []];
                             $isSelected = isset($selectedRoom) && $selectedRoom->id === $room->id;
-                            $params = ['date' => $date, 'room_id' => $room->id];
+                            $isRange = count($rangeDates) > 1;
+                            $params = ['date_from' => $dateFrom, 'date_to' => $dateTo, 'room_id' => $room->id];
                             if ($size) $params['size'] = $size;
                             if ($pax) $params['pax'] = $pax;
                         @endphp
@@ -77,24 +91,36 @@
                         <td class="px-4 py-3">{{ $room->capacity }}</td>
                         <td class="px-4 py-3">{{ $room->floor }}</td>
                         <td class="px-4 py-3">
-                            @if($amBooked)
-                                <span class="px-2 py-0.5 rounded text-xs font-medium bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-300">Booked</span>
-                            @else
+                            @if($am['available'])
                                 <a href="{{ route('bookings.create', array_merge($params, ['session' => 'half_am'])) }}" class="px-2 py-1 text-xs font-medium text-white bg-blue-600 rounded hover:bg-blue-700">Pick AM</a>
-                            @endif
-                        </td>
-                        <td class="px-4 py-3">
-                            @if($pmBooked)
-                                <span class="px-2 py-0.5 rounded text-xs font-medium bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-300">Booked</span>
                             @else
-                                <a href="{{ route('bookings.create', array_merge($params, ['session' => 'half_pm'])) }}" class="px-2 py-1 text-xs font-medium text-white bg-indigo-600 rounded hover:bg-indigo-700">Pick PM</a>
+                                <span class="px-2 py-0.5 rounded text-xs font-medium bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-300"
+                                      title="Unavailable on: {{ implode(', ', $am['blocked_dates']) }}">Booked</span>
+                                @if($isRange)
+                                    <span class="block mt-1 text-xs text-gray-400">{{ count($am['blocked_dates']) }}/{{ count($rangeDates) }} day(s)</span>
+                                @endif
                             @endif
                         </td>
                         <td class="px-4 py-3">
-                            @if(!$amBooked && !$pmBooked)
+                            @if($pm['available'])
+                                <a href="{{ route('bookings.create', array_merge($params, ['session' => 'half_pm'])) }}" class="px-2 py-1 text-xs font-medium text-white bg-indigo-600 rounded hover:bg-indigo-700">Pick PM</a>
+                            @else
+                                <span class="px-2 py-0.5 rounded text-xs font-medium bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-300"
+                                      title="Unavailable on: {{ implode(', ', $pm['blocked_dates']) }}">Booked</span>
+                                @if($isRange)
+                                    <span class="block mt-1 text-xs text-gray-400">{{ count($pm['blocked_dates']) }}/{{ count($rangeDates) }} day(s)</span>
+                                @endif
+                            @endif
+                        </td>
+                        <td class="px-4 py-3">
+                            @if($full['available'])
                                 <a href="{{ route('bookings.create', array_merge($params, ['session' => 'full_day'])) }}" class="px-2 py-1 text-xs font-medium text-white bg-purple-600 rounded hover:bg-purple-700">Pick Full</a>
                             @else
-                                <span class="text-xs text-gray-400">-</span>
+                                <span class="px-2 py-0.5 rounded text-xs font-medium bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-300"
+                                      title="Unavailable on: {{ implode(', ', $full['blocked_dates']) }}">Booked</span>
+                                @if($isRange)
+                                    <span class="block mt-1 text-xs text-gray-400">{{ count($full['blocked_dates']) }}/{{ count($rangeDates) }} day(s)</span>
+                                @endif
                             @endif
                         </td>
                     </tr>
@@ -112,22 +138,34 @@
     {{-- Booking Form --}}
     @if(isset($selectedRoom))
     <div class="bg-white dark:bg-gray-800 shadow-md rounded-lg p-6">
-        <h2 class="text-lg font-semibold text-gray-900 dark:text-white mb-4">
+        <h2 class="text-lg font-semibold text-gray-900 dark:text-white mb-1">
             Booking: {{ $selectedRoom->room_name }} ({{ $selectedRoom->room_code }}) — 
             {{ match($session) { 'full_day' => 'Full Day (9:00-17:00)', 'half_am' => 'Half AM (9:00-13:00)', 'half_pm' => 'Half PM (14:00-17:00)', default => $session } }}
         </h2>
+        <p class="text-sm text-gray-500 dark:text-gray-400 mb-4">
+            {{ $rangeLabel }}
+            @if(count($rangeDates) > 1)
+                — {{ count($rangeDates) }} bookings will be created, one per day.
+            @endif
+        </p>
 
         <form action="{{ route('bookings.store') }}" method="POST" class="space-y-6">
             @csrf
             <input type="hidden" name="room_id" value="{{ $selectedRoom->id }}">
             <input type="hidden" name="session_type" value="{{ $session }}">
-            <input type="hidden" name="booking_date" value="{{ $date }}">
+            <input type="hidden" name="date_from" value="{{ $dateFrom }}">
+            <input type="hidden" name="date_to" value="{{ $dateTo }}">
 
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                     <label class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">Booking ID</label>
                     <input type="text" name="booking_id" required
                            class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:text-white">
+                    @if(count($rangeDates) > 1)
+                        <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                            Each day gets a suffix, e.g. {{ 'ABC-001-' . \Carbon\Carbon::parse($dateFrom)->format('Ymd') }}.
+                        </p>
+                    @endif
                 </div>
                 <div>
                     <label class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">Case Reference</label>
@@ -221,7 +259,7 @@
                 </template>
                 <button type="button" @click="breakouts.push({})" class="mt-2 px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-100 rounded-lg hover:bg-blue-200 dark:bg-blue-900 dark:text-blue-300 dark:hover:bg-blue-800">+ Add Breakout Room</button>
                 @if(!empty($breakoutBlocked))
-                    <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">Unavailable breakout rooms are already booked for this date and session.</p>
+                    <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">Unavailable breakout rooms are already booked for this date/session on at least one day of the range.</p>
                 @endif
             </div>
 
@@ -236,7 +274,7 @@
             </div>
 
             <div class="flex justify-end space-x-3">
-                <a href="{{ route('bookings.create', ['date' => $date]) }}" class="text-gray-500 bg-white hover:bg-gray-100 focus:ring-4 focus:outline-none focus:ring-gray-200 rounded-lg border border-gray-200 text-sm font-medium px-5 py-2.5 hover:text-gray-900 dark:bg-gray-700 dark:text-gray-300 dark:border-gray-500 dark:hover:text-white dark:hover:bg-gray-600">Clear</a>
+                <a href="{{ route('bookings.create', ['date_from' => $dateFrom, 'date_to' => $dateTo]) }}" class="text-gray-500 bg-white hover:bg-gray-100 focus:ring-4 focus:outline-none focus:ring-gray-200 rounded-lg border border-gray-200 text-sm font-medium px-5 py-2.5 hover:text-gray-900 dark:bg-gray-700 dark:text-gray-300 dark:border-gray-500 dark:hover:text-white dark:hover:bg-gray-600">Clear</a>
                 <button type="submit" class="text-white bg-blue-700 hover:bg-blue-800 focus:ring-4 focus:ring-blue-300 font-medium rounded-lg text-sm px-5 py-2.5 dark:bg-blue-600 dark:hover:bg-blue-700">Save Booking</button>
             </div>
         </form>

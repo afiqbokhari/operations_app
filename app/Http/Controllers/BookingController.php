@@ -13,12 +13,17 @@ use App\Models\BookingFeature;
 use App\Models\BookingBreakoutRoom;
 use App\Services\ActivityLogger;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Validation\Rule;
 use Carbon\Carbon;
 
 class BookingController extends Controller
 {
+    /**
+     * Maximum number of days (inclusive) a booking date range may span.
+     */
+    private const MAX_RANGE_DAYS = 30;
+
     public function index(Request $request)
     {
         $bookings = Booking::with(['room', 'case', 'participants.contact'])
@@ -46,14 +51,14 @@ class BookingController extends Controller
 
     public function create(Request $request)
     {
-        $date = $request->get('date', Carbon::today()->toDateString());
+        [$dateFrom, $dateTo, $date] = $this->resolveDateRange($request);
         $pax = $request->get('pax');
         $size = $request->get('size');
         $roomId = $request->get('room_id');
         $session = $request->get('session');
 
         $rooms = collect();
-        $existingBookings = collect();
+        $roomAvailability = [];
         $selectedRoom = null;
         $sizeLabel = '';
         $displayPax = null;
@@ -81,11 +86,14 @@ class BookingController extends Controller
             $displayPax = $pax;
         }
 
+        $rangeDates = $this->dateRange($dateFrom, $dateTo);
+        $rangeLabel = count($rangeDates) > 1
+            ? Carbon::parse($dateFrom)->format('d/m/Y') . ' – ' . Carbon::parse($dateTo)->format('d/m/Y')
+            : Carbon::parse($dateFrom)->format('d/m/Y');
+
         if ($rooms->isNotEmpty()) {
-            $existingBookings = Booking::where('booking_date', $date)
-                ->where('booking_status', '!=', 'cancelled')
-                ->get()
-                ->groupBy('room_id');
+            // Per-room, per-session availability across every date in the range
+            $roomAvailability = $this->buildRoomAvailability($rooms->pluck('id')->all(), $rangeDates);
         }
 
         if ($roomId && $session) {
@@ -94,47 +102,34 @@ class BookingController extends Controller
             $allRooms = Room::where('status', 'active')->where('is_breakout', true)->where('id', '!=', $roomId)->orderedByType()->get();
             $contacts = Contact::orderBy('name')->get();
 
-            // Mark breakout rooms that are already occupied on this date/session
-            $sessionTimes = $this->sessionTimes($session);
-            $breakoutConflicts = $this->getBreakoutConflicts(
+            // Mark breakout rooms occupied on ANY date of the range for this session
+            $breakoutBlocked = $this->rangeBreakoutBlocked(
                 $allRooms->pluck('id')->all(),
-                $date,
-                $sessionTimes[0],
-                $sessionTimes[1]
+                $rangeDates,
+                $session
             );
 
-            $breakoutBlocked = [];
-            foreach ($breakoutConflicts as $conflictingRoomId => $sources) {
-                $reasons = [];
-                if (!empty($sources['booking_ids'])) $reasons[] = 'Booking';
-                if (!empty($sources['breakout_booking_ids'])) $reasons[] = 'Breakout';
-                if (!empty($sources['event_ids'])) $reasons[] = 'Event';
-                $breakoutBlocked[$conflictingRoomId] = implode(' / ', $reasons);
-            }
-
             return view('bookings.create', compact(
-                'date', 'pax', 'size', 'sizeLabel', 'displayPax',
-                'rooms', 'existingBookings', 'selectedRoom', 'session',
+                'date', 'dateFrom', 'dateTo', 'rangeDates', 'rangeLabel', 'pax', 'size', 'sizeLabel', 'displayPax',
+                'rooms', 'roomAvailability', 'selectedRoom', 'session',
                 'features', 'allRooms', 'contacts', 'breakoutBlocked'
             ));
         }
 
         return view('bookings.create', compact(
-            'date', 'pax', 'size', 'sizeLabel', 'displayPax',
-            'rooms', 'existingBookings'
+            'date', 'dateFrom', 'dateTo', 'rangeDates', 'rangeLabel', 'pax', 'size', 'sizeLabel', 'displayPax',
+            'rooms', 'roomAvailability'
         ));
     }
 
     public function store(Request $request)
     {
         $validated = $request->validate([
-            'booking_id' => [
-                'required',
-                'string',
-                Rule::unique('bookings', 'booking_id')->whereNull('deleted_at'),
-            ],
+            'booking_id' => 'required|string',
             'room_id' => 'required|exists:rooms,id',
-            'booking_date' => 'required|date',
+            'booking_date' => 'nullable|date',
+            'date_from' => 'nullable|date',
+            'date_to' => 'nullable|date|after_or_equal:date_from',
             'session_type' => 'required|in:full_day,half_am,half_pm',
             'case_reference' => 'nullable|string',
             'claimant' => 'nullable|string',
@@ -151,51 +146,94 @@ class BookingController extends Controller
             'internal_notes' => 'nullable|string',
         ]);
 
-        $times = $this->sessionTimes($validated['session_type']);
+        $dateFromInput = $validated['date_from'] ?? $validated['booking_date'] ?? Carbon::today()->toDateString();
+        $dateToInput = $validated['date_to'] ?? $dateFromInput;
 
-        $conflict = Booking::where('room_id', $validated['room_id'])
-            ->where('booking_date', $validated['booking_date'])
-            ->where('booking_status', '!=', 'cancelled')
-            ->where(function ($q) use ($times) {
-                $q->where('start_time', '<', $times[1])
-                  ->where('end_time', '>', $times[0]);
-            })
-            ->exists();
+        $dateFrom = Carbon::parse($dateFromInput)->startOfDay();
+        $dateTo = Carbon::parse($dateToInput)->startOfDay();
 
-        if ($conflict) {
-            return back()->withInput()->with('error', 'This room is already booked for the selected time.');
+        if ($dateTo->lt($dateFrom)) {
+            $dateTo = $dateFrom->copy();
         }
+
+        if ($dateFrom->diffInDays($dateTo) > self::MAX_RANGE_DAYS) {
+            return back()->withInput()->with('error', 'The booking date range cannot exceed ' . (self::MAX_RANGE_DAYS + 1) . ' days.');
+        }
+
+        $dates = $this->dateRange($dateFrom->toDateString(), $dateTo->toDateString());
+        $isRange = count($dates) > 1;
+
+        $times = $this->sessionTimes($validated['session_type']);
+        $roomId = (int) $validated['room_id'];
 
         $breakoutIds = $this->normalizeBreakoutRoomIds($validated['breakout_rooms'] ?? []);
 
-        if (in_array((int) $validated['room_id'], $breakoutIds, true)) {
+        if (in_array($roomId, $breakoutIds, true)) {
             return back()->withInput()->with('error', 'The main room cannot also be selected as a breakout room.');
         }
 
-        $breakoutConflicts = $this->getBreakoutConflicts(
-            $breakoutIds,
-            $validated['booking_date'],
-            $times[0],
-            $times[1]
-        );
+        // One booking row per date; range bookings get a -YYYYMMDD suffix on the booking ID.
+        $bookingIds = [];
+        foreach ($dates as $date) {
+            $bookingIds[$date] = $isRange
+                ? $validated['booking_id'] . '-' . Carbon::parse($date)->format('Ymd')
+                : $validated['booking_id'];
+        }
 
-        if (!empty($breakoutConflicts)) {
+        $existingIds = Booking::whereIn('booking_id', array_values($bookingIds))
+            ->pluck('booking_id')
+            ->all();
+
+        if (!empty($existingIds)) {
+            return back()->withInput()->with('error', 'Booking ID already exists: ' . implode(', ', $existingIds) . '.');
+        }
+
+        // Validate the room and breakout rooms for EVERY date before writing anything.
+        $roomConflictDates = [];
+        $breakoutConflictsByDate = [];
+
+        foreach ($dates as $date) {
+            $conflicts = $this->getBreakoutConflicts(
+                array_merge([$roomId], $breakoutIds),
+                $date,
+                $times[0],
+                $times[1]
+            );
+
+            if (isset($conflicts[$roomId])) {
+                $roomConflictDates[] = $date;
+                unset($conflicts[$roomId]);
+            }
+
+            if (!empty($conflicts)) {
+                $breakoutConflictsByDate[$date] = $conflicts;
+            }
+        }
+
+        if (!empty($roomConflictDates)) {
+            return back()->withInput()->with('error', $isRange
+                ? 'This room is already booked on: ' . $this->formatDateList($roomConflictDates) . '.'
+                : 'This room is already booked for the selected time.');
+        }
+
+        if (!empty($breakoutConflictsByDate)) {
             Log::warning('Breakout room conflict blocked booking creation', [
                 'booking_id_input' => $validated['booking_id'],
-                'main_room_id' => $validated['room_id'],
-                'date' => $validated['booking_date'],
+                'main_room_id' => $roomId,
+                'date_from' => $dateFrom->toDateString(),
+                'date_to' => $dateTo->toDateString(),
                 'session_type' => $validated['session_type'],
                 'times' => $times,
                 'requested_breakout_rooms' => $breakoutIds,
-                'conflicts' => $breakoutConflicts,
+                'conflicts' => $breakoutConflictsByDate,
                 'user_id' => auth()->id(),
             ]);
 
-            return back()->withInput()->with('error', $this->breakoutConflictError($breakoutConflicts));
+            return back()->withInput()->with('error', $this->breakoutConflictErrorForDates($breakoutConflictsByDate));
         }
 
         $case = null;
-        if ($validated['case_reference']) {
+        if (!empty($validated['case_reference'])) {
             $case = Cases::firstOrCreate(
                 ['reference_number' => $validated['case_reference']],
                 ['status' => 'active']
@@ -207,37 +245,62 @@ class BookingController extends Controller
             return Contact::firstOrCreate(['name' => $name], ['type' => 'individual']);
         };
 
-        $booking = Booking::create([
-            'booking_id' => $validated['booking_id'],
-            'case_id' => $case?->id,
-            'room_id' => $validated['room_id'],
-            'booking_date' => $validated['booking_date'],
-            'session_type' => $validated['session_type'],
-            'start_time' => $times[0],
-            'end_time' => $times[1],
-            'booking_type' => 'external',
-            'number_of_attendees' => $validated['number_of_attendees'],
-            'booking_status' => $validated['booking_status'],
-            'billing_status' => 'pending',
-            'special_requirements' => $validated['special_requirements'],
-            'internal_notes' => $validated['internal_notes'],
-            'booked_by' => auth()->id(),
-        ]);
+        DB::transaction(function () use ($validated, $dates, $bookingIds, $times, $roomId, $breakoutIds, $case, $findOrCreateContact) {
+            foreach ($dates as $date) {
+                $booking = Booking::create([
+                    'booking_id' => $bookingIds[$date],
+                    'case_id' => $case?->id,
+                    'room_id' => $roomId,
+                    'booking_date' => $date,
+                    'session_type' => $validated['session_type'],
+                    'start_time' => $times[0],
+                    'end_time' => $times[1],
+                    'booking_type' => 'external',
+                    'number_of_attendees' => $validated['number_of_attendees'] ?? null,
+                    'booking_status' => $validated['booking_status'],
+                    'billing_status' => 'pending',
+                    'special_requirements' => $validated['special_requirements'] ?? null,
+                    'internal_notes' => $validated['internal_notes'] ?? null,
+                    'booked_by' => auth()->id(),
+                ]);
 
-        if ($contact = $findOrCreateContact($validated['claimant'])) {
-            BookingParticipant::create(['booking_id' => $booking->id, 'contact_id' => $contact->id, 'role' => 'claimant', 'display_order' => 0]);
-        }
-        if ($contact = $findOrCreateContact($validated['claimant_solicitor'])) {
-            BookingParticipant::create(['booking_id' => $booking->id, 'contact_id' => $contact->id, 'role' => 'claimant_solicitor', 'display_order' => 1]);
-        }
-        if ($contact = $findOrCreateContact($validated['respondent'])) {
-            BookingParticipant::create(['booking_id' => $booking->id, 'contact_id' => $contact->id, 'role' => 'respondent', 'display_order' => 2]);
-        }
-        if ($contact = $findOrCreateContact($validated['respondent_solicitor'])) {
-            BookingParticipant::create(['booking_id' => $booking->id, 'contact_id' => $contact->id, 'role' => 'respondent_solicitor', 'display_order' => 3]);
+                $this->attachBookingDetails($booking, $validated, $breakoutIds, $findOrCreateContact);
+            }
+        });
+
+        $count = count($dates);
+
+        return redirect()->route('bookings.index')->with('success', $count > 1
+            ? "{$count} bookings created successfully for {$dateFrom->format('d/m/Y')} – {$dateTo->format('d/m/Y')}."
+            : 'Booking created successfully.');
+    }
+
+    /**
+     * Persist the participant, feature and breakout room links for a booking.
+     */
+    private function attachBookingDetails(Booking $booking, array $validated, array $breakoutIds, callable $findOrCreateContact): void
+    {
+        $participantRoles = [
+            'claimant' => 'claimant',
+            'claimant_solicitor' => 'claimant_solicitor',
+            'respondent' => 'respondent',
+            'respondent_solicitor' => 'respondent_solicitor',
+        ];
+
+        $order = 0;
+        foreach ($participantRoles as $field => $role) {
+            if ($contact = $findOrCreateContact($validated[$field] ?? null)) {
+                BookingParticipant::create([
+                    'booking_id' => $booking->id,
+                    'contact_id' => $contact->id,
+                    'role' => $role,
+                    'display_order' => $order,
+                ]);
+            }
+            $order++;
         }
 
-        if ($validated['arbitrators']) {
+        if (!empty($validated['arbitrators'])) {
             $arbNames = explode(',', $validated['arbitrators']);
             foreach ($arbNames as $i => $name) {
                 $name = trim($name);
@@ -253,17 +316,13 @@ class BookingController extends Controller
             }
         }
 
-        if ($validated['features']) {
-            foreach ($validated['features'] as $featureId) {
-                BookingFeature::create(['booking_id' => $booking->id, 'feature_id' => $featureId]);
-            }
+        foreach ($validated['features'] ?? [] as $featureId) {
+            BookingFeature::create(['booking_id' => $booking->id, 'feature_id' => $featureId]);
         }
 
         foreach ($breakoutIds as $breakoutRoomId) {
             BookingBreakoutRoom::create(['booking_id' => $booking->id, 'room_id' => $breakoutRoomId]);
         }
-
-        return redirect()->route('bookings.index')->with('success', 'Booking created successfully.');
     }
 
     public function edit(Booking $booking)
@@ -550,6 +609,242 @@ class BookingController extends Controller
         $booking->forceDelete();
 
         return redirect()->route('bookings.trashed')->with('success', 'Booking permanently deleted.');
+    }
+
+    /**
+     * Resolve and normalise the requested booking date range.
+     *
+     * Accepts date_from/date_to (range mode) with a fallback to the legacy single `date` param.
+     *
+     * @return array{0: string, 1: string, 2: string} [dateFrom, dateTo, single date]
+     */
+    private function resolveDateRange(Request $request): array
+    {
+        $fallback = Carbon::today()->toDateString();
+
+        $fromInput = $request->get('date_from', $request->get('date', $fallback));
+        $toInput = $request->get('date_to', $request->get('date', $fromInput));
+
+        try {
+            $from = Carbon::parse($fromInput)->startOfDay();
+        } catch (\Exception $e) {
+            $from = Carbon::today();
+        }
+
+        try {
+            $to = Carbon::parse($toInput)->startOfDay();
+        } catch (\Exception $e) {
+            $to = $from->copy();
+        }
+
+        if ($to->lt($from)) {
+            $to = $from->copy();
+        }
+
+        if ($from->diffInDays($to) > self::MAX_RANGE_DAYS) {
+            $to = $from->copy()->addDays(self::MAX_RANGE_DAYS);
+        }
+
+        $fromString = $from->toDateString();
+
+        return [$fromString, $to->toDateString(), $fromString];
+    }
+
+    /**
+     * Expand an inclusive date range into a list of Y-m-d date strings.
+     *
+     * @return array<int, string>
+     */
+    private function dateRange(string $dateFrom, string $dateTo): array
+    {
+        $dates = [];
+        $cursor = Carbon::parse($dateFrom)->startOfDay();
+        $end = Carbon::parse($dateTo)->startOfDay();
+
+        while ($cursor->lte($end)) {
+            $dates[] = $cursor->toDateString();
+            $cursor->addDay();
+        }
+
+        return $dates;
+    }
+
+    /**
+     * Format a list of Y-m-d dates as d/m/Y for user-facing messages.
+     *
+     * @param  array<int, string>  $dates
+     */
+    private function formatDateList(array $dates): string
+    {
+        return implode(', ', array_map(
+            fn ($date) => Carbon::parse($date)->format('d/m/Y'),
+            $dates
+        ));
+    }
+
+    /**
+     * Build a per-room, per-session availability matrix across the given dates.
+     *
+     * A session is "available" only when the room is free on EVERY date in the range.
+     * Conflicts are collected from main-room bookings, other bookings' breakout rooms and approved events.
+     *
+     * @param  array<int, int>  $roomIds
+     * @param  array<int, string>  $dates
+     * @return array<int, array<string, array{available: bool, blocked_dates: array<int, string>}>>
+     */
+    private function buildRoomAvailability(array $roomIds, array $dates): array
+    {
+        $roomIds = array_values(array_unique(array_map('intval', $roomIds)));
+
+        if (empty($roomIds) || empty($dates)) {
+            return [];
+        }
+
+        $first = $dates[0];
+        $last = end($dates);
+
+        // [roomId][Y-m-d][] = [start_time, end_time]
+        $busyWindows = array_fill_keys($roomIds, []);
+
+        $bookings = Booking::whereIn('room_id', $roomIds)
+            ->whereBetween('booking_date', [$first, $last])
+            ->where('booking_status', '!=', 'cancelled')
+            ->get(['room_id', 'booking_date', 'start_time', 'end_time']);
+
+        foreach ($bookings as $booking) {
+            $busyWindows[(int) $booking->room_id][$booking->booking_date->format('Y-m-d')][] = [
+                $booking->start_time,
+                $booking->end_time,
+            ];
+        }
+
+        $breakoutUsage = BookingBreakoutRoom::whereIn('room_id', $roomIds)
+            ->whereHas('booking', function ($q) use ($first, $last) {
+                $q->whereBetween('booking_date', [$first, $last])
+                    ->where('booking_status', '!=', 'cancelled');
+            })
+            ->with('booking:id,booking_date,start_time,end_time')
+            ->get(['room_id', 'booking_id']);
+
+        foreach ($breakoutUsage as $usage) {
+            if (!$usage->booking) {
+                continue;
+            }
+
+            $busyWindows[(int) $usage->room_id][$usage->booking->booking_date->format('Y-m-d')][] = [
+                $usage->booking->start_time,
+                $usage->booking->end_time,
+            ];
+        }
+
+        $events = Event::whereIn('room_id', $roomIds)
+            ->where('status', 'approved')
+            ->where('start_date', '<=', $last)
+            ->where('end_date', '>=', $first)
+            ->get(['room_id', 'start_date', 'end_date', 'start_time', 'end_time']);
+
+        foreach ($events as $event) {
+            $eventStart = $event->start_date->format('Y-m-d');
+            $eventEnd = $event->end_date->format('Y-m-d');
+            $cursor = Carbon::parse(max($eventStart, $first))->startOfDay();
+            $limit = Carbon::parse(min($eventEnd, $last))->startOfDay();
+
+            while ($cursor->lte($limit)) {
+                $busyWindows[(int) $event->room_id][$cursor->toDateString()][] = [
+                    $event->start_time,
+                    $event->end_time,
+                ];
+                $cursor->addDay();
+            }
+        }
+
+        $availability = [];
+
+        foreach ($roomIds as $roomId) {
+            foreach (['full_day', 'half_am', 'half_pm'] as $session) {
+                [$sessionStart, $sessionEnd] = $this->sessionTimes($session);
+                $blocked = [];
+
+                foreach ($dates as $date) {
+                    foreach ($busyWindows[$roomId][$date] ?? [] as [$startTime, $endTime]) {
+                        if ($startTime < $sessionEnd && $endTime > $sessionStart) {
+                            $blocked[] = $date;
+                            break;
+                        }
+                    }
+                }
+
+                $availability[$roomId][$session] = [
+                    'available' => empty($blocked),
+                    'blocked_dates' => array_map(fn ($d) => Carbon::parse($d)->format('d/m/Y'), $blocked),
+                ];
+            }
+        }
+
+        return $availability;
+    }
+
+    /**
+     * Determine which breakout rooms are occupied on ANY date of the range for the session.
+     *
+     * @param  array<int, int>  $roomIds
+     * @param  array<int, string>  $dates
+     * @return array<int, string> room id => reason label (e.g. "Booking / Event")
+     */
+    private function rangeBreakoutBlocked(array $roomIds, array $dates, string $session): array
+    {
+        $roomIds = array_values(array_unique(array_map('intval', array_filter($roomIds))));
+
+        if (empty($roomIds) || empty($dates)) {
+            return [];
+        }
+
+        [$sessionStart, $sessionEnd] = $this->sessionTimes($session);
+        $reasons = [];
+
+        foreach ($dates as $date) {
+            $conflicts = $this->getBreakoutConflicts($roomIds, $date, $sessionStart, $sessionEnd);
+
+            foreach ($conflicts as $conflictingRoomId => $sources) {
+                if (!empty($sources['booking_ids'])) $reasons[$conflictingRoomId]['Booking'] = true;
+                if (!empty($sources['breakout_booking_ids'])) $reasons[$conflictingRoomId]['Breakout'] = true;
+                if (!empty($sources['event_ids'])) $reasons[$conflictingRoomId]['Event'] = true;
+            }
+        }
+
+        $blocked = [];
+        foreach ($reasons as $roomId => $labels) {
+            $blocked[$roomId] = implode(' / ', array_keys($labels));
+        }
+
+        return $blocked;
+    }
+
+    /**
+     * Build a user-facing error message listing conflicting breakout room codes per date.
+     *
+     * @param  array<string, array<int, array<string, array<int, mixed>>>>  $conflictsByDate
+     */
+    private function breakoutConflictErrorForDates(array $conflictsByDate): string
+    {
+        $roomIds = [];
+
+        foreach ($conflictsByDate as $conflicts) {
+            $roomIds = array_merge($roomIds, array_keys($conflicts));
+        }
+
+        $roomCodes = Room::whereIn('id', array_unique($roomIds))->pluck('room_code', 'id');
+
+        $parts = [];
+        foreach ($conflictsByDate as $date => $conflicts) {
+            $labels = collect(array_keys($conflicts))
+                ->map(fn ($id) => $roomCodes[$id] ?? ('Room #' . $id))
+                ->implode(', ');
+
+            $parts[] = $labels . ' (' . Carbon::parse($date)->format('d/m/Y') . ')';
+        }
+
+        return 'Breakout room(s) already booked for the selected time: ' . implode('; ', $parts) . '.';
     }
 
     /**

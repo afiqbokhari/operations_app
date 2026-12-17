@@ -14,7 +14,7 @@
     @endif
 
     <div class="bg-white dark:bg-gray-800 shadow-md rounded-lg p-6">
-        <form action="{{ route('events.store') }}" method="POST" class="space-y-6">
+        <form action="{{ route('events.store') }}" method="POST" id="eventForm" class="space-y-6">
             @csrf
 
             <div>
@@ -28,20 +28,36 @@
                 <select name="room_id" required class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:text-white">
                     <option value="">Select room</option>
                     @foreach($rooms as $room)
-                        <option value="{{ $room->id }}" {{ old('room_id') == $room->id ? 'selected' : '' }}>{{ $room->room_code }} - {{ $room->room_name }} ({{ $room->capacity }} pax)</option>
+                        @php
+                            $availability = $roomAvailability[$room->id] ?? ['available' => true, 'blocked_dates' => []];
+                        @endphp
+                        <option value="{{ $room->id }}"
+                                @disabled(!$availability['available'])
+                                {{ old('room_id', $selectedRoomId) == $room->id ? 'selected' : '' }}>
+                            {{ $room->room_code }} - {{ $room->room_name }} ({{ $room->capacity }} pax)@if(!$availability['available']) — Booked: {{ implode(', ', $availability['blocked_dates']) }}@endif
+                        </option>
                     @endforeach
                 </select>
+                <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">
+                    Availability checked for {{ $rangeLabel }}, {{ \Carbon\Carbon::parse($startTime)->format('H:i') }}–{{ \Carbon\Carbon::parse($endTime)->format('H:i') }}.
+                    Rooms booked on any day of the range are disabled.
+                </p>
+                @if($rooms->isNotEmpty() && collect($roomAvailability)->every(fn($a) => !$a['available']))
+                    <p class="mt-1 text-xs text-red-600 dark:text-red-400">No rooms are available for the selected period.</p>
+                @endif
             </div>
 
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                     <label class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">Start Date</label>
-                    <input type="date" name="start_date" value="{{ old('start_date') }}" required
+                    <input type="date" name="start_date" id="start_date" value="{{ old('start_date', $startDate) }}" required
+                           onchange="reloadAvailability()"
                            class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:text-white">
                 </div>
                 <div>
                     <label class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">End Date</label>
-                    <input type="date" name="end_date" value="{{ old('end_date') }}" required
+                    <input type="date" name="end_date" id="end_date" value="{{ old('end_date', $endDate) }}" min="{{ $startDate }}" required
+                           onchange="reloadAvailability()"
                            class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:text-white">
                 </div>
             </div>
@@ -49,12 +65,14 @@
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                     <label class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">Start Time</label>
-                    <input type="time" name="start_time" value="{{ old('start_time') }}" required
+                    <input type="time" name="start_time" id="start_time" value="{{ old('start_time', \Carbon\Carbon::parse($startTime)->format('H:i')) }}" required
+                           onchange="reloadAvailability()"
                            class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:text-white">
                 </div>
                 <div>
                     <label class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">End Time</label>
-                    <input type="time" name="end_time" value="{{ old('end_time') }}" required
+                    <input type="time" name="end_time" id="end_time" value="{{ old('end_time', \Carbon\Carbon::parse($endTime)->format('H:i')) }}" required
+                           onchange="reloadAvailability()"
                            class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:text-white">
                 </div>
             </div>
@@ -95,4 +113,24 @@
         </form>
     </div>
 </div>
+
+<script>
+    function reloadAvailability() {
+        const form = document.getElementById('eventForm');
+        if (!form) return;
+
+        const params = new URLSearchParams({
+            start_date: form.start_date.value,
+            end_date: form.end_date.value,
+            start_time: form.start_time.value,
+            end_time: form.end_time.value,
+        });
+
+        if (form.room_id && form.room_id.value) {
+            params.set('room_id', form.room_id.value);
+        }
+
+        window.location = '{{ route('events.create') }}?' + params.toString();
+    }
+</script>
 @endsection
