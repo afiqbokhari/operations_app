@@ -19,14 +19,14 @@ class ScheduleController extends Controller
         $rooms = Room::where('status', 'active')->orderedByType()->get();
 
         if ($view === 'daily') {
-            $bookings = Booking::with(['room', 'case', 'participants.contact', 'features'])
+            $bookings = Booking::with(['room', 'case', 'participants.contact', 'features', 'breakoutRooms.room'])
                 ->where('booking_date', $date)
                 ->where('booking_status', '!=', 'cancelled')
                 ->orderBy('room_id')
                 ->orderBy('start_time')
                 ->get();
 
-            $events = Event::with('room')
+            $events = Event::with(['room', 'breakoutRooms.room'])
                 ->where('status', 'approved')
                 ->where('start_date', '<=', $date)
                 ->where('end_date', '>=', $date)
@@ -40,14 +40,14 @@ class ScheduleController extends Controller
             $startOfWeek = Carbon::parse($date)->startOfWeek(Carbon::MONDAY);
             $endOfWeek = Carbon::parse($date)->endOfWeek(Carbon::SUNDAY);
 
-            $bookingsRaw = Booking::with(['room', 'case'])
+            $bookingsRaw = Booking::with(['room', 'case', 'breakoutRooms.room'])
                 ->whereBetween('booking_date', [$startOfWeek, $endOfWeek])
                 ->where('booking_status', '!=', 'cancelled')
                 ->get();
             $bookings = $bookingsRaw->groupBy('room_id')
                 ->map(fn($items) => $items->groupBy(fn($b) => $b->booking_date->toDateString()));
 
-            $eventsRaw = Event::with('room')
+            $eventsRaw = Event::with(['room', 'breakoutRooms.room'])
                 ->where('status', 'approved')
                 ->whereBetween('start_date', [$startOfWeek, $endOfWeek])
                 ->get();
@@ -111,14 +111,14 @@ class ScheduleController extends Controller
             $weekDays[] = $startOfWeek->copy()->addDays($i);
         }
 
-        $allBookings = Booking::with(['room', 'case', 'participants.contact', 'features'])
+        $allBookings = Booking::with(['room', 'case', 'participants.contact', 'features', 'breakoutRooms.room'])
             ->whereBetween('booking_date', [$startOfWeek, $endOfWeek])
             ->where('booking_status', '!=', 'cancelled')
             ->orderBy('start_time')
             ->get()
             ->groupBy(fn($b) => $b->booking_date->toDateString());
 
-        $allEvents = Event::with('room')
+        $allEvents = Event::with(['room', 'breakoutRooms.room'])
             ->where('status', 'approved')
             ->whereBetween('start_date', [$startOfWeek, $endOfWeek])
             ->orderBy('start_time')

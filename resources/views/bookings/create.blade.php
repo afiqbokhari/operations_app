@@ -213,13 +213,16 @@
                         <select :name="'breakout_rooms[]'" class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:text-white">
                             <option value="">Select breakout room</option>
                             @foreach($allRooms as $r)
-                                <option value="{{ $r->id }}">{{ $r->room_code }} - {{ $r->room_name }}</option>
+                                <option value="{{ $r->id }}" @disabled(isset($breakoutBlocked[$r->id]))>{{ $r->room_code }} - {{ $r->room_name }}@isset($breakoutBlocked[$r->id]) (Unavailable: {{ $breakoutBlocked[$r->id] }})@endisset</option>
                             @endforeach
                         </select>
                         <button type="button" @click="breakouts.splice(index, 1)" class="text-red-600 hover:text-red-800 text-sm">✕</button>
                     </div>
                 </template>
                 <button type="button" @click="breakouts.push({})" class="mt-2 px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-100 rounded-lg hover:bg-blue-200 dark:bg-blue-900 dark:text-blue-300 dark:hover:bg-blue-800">+ Add Breakout Room</button>
+                @if(!empty($breakoutBlocked))
+                    <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">Unavailable breakout rooms are already booked for this date and session.</p>
+                @endif
             </div>
 
             <div>

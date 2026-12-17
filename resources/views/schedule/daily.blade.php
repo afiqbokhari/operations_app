@@ -28,6 +28,7 @@
                     <th class="px-4 py-3 hidden md:table-cell">Claimant</th>
                     <th class="px-4 py-3 hidden md:table-cell">Respondent</th>
                     <th class="px-4 py-3 hidden lg:table-cell">Arbitrator(s)</th>
+                    <th class="px-4 py-3 hidden lg:table-cell">Breakout Room(s)</th>
                     <th class="px-4 py-3 hidden lg:table-cell">Features</th>
                 </tr>
             </thead>
@@ -69,6 +70,17 @@
                     </td>
                     <td class="px-4 py-3 hidden lg:table-cell">
                         <div class="flex flex-wrap gap-1">
+                            @forelse($booking->breakoutRooms as $breakout)
+                            <span
+                                class="bg-amber-100 text-amber-800 text-xs font-medium px-2 py-0.5 rounded dark:bg-amber-900 dark:text-amber-300">{{
+                                $breakout->room?->room_code ?? '-' }}</span>
+                            @empty
+                            <span class="text-gray-300 dark:text-gray-600">-</span>
+                            @endforelse
+                        </div>
+                    </td>
+                    <td class="px-4 py-3 hidden lg:table-cell">
+                        <div class="flex flex-wrap gap-1">
                             @foreach($booking->features as $feature)
                             <span
                                 class="bg-blue-100 text-blue-800 text-xs font-medium px-2 py-0.5 rounded dark:bg-blue-900 dark:text-blue-300">{{
@@ -92,10 +104,11 @@
                 <thead class="text-xs text-gray-700 uppercase bg-gray-50 dark:bg-gray-700 dark:text-gray-400">
                     <tr>
                         <th class="px-4 py-3 w-[10%]">Room</th>
-                        <th class="px-4 py-3 w-[35%]">Event</th>
-                        <th class="px-4 py-3 w-[15%]">Time</th>
-                        <th class="px-4 py-3 w-[20%] hidden md:table-cell">Organizer</th>
-                        <th class="px-4 py-3 w-[20%] hidden md:table-cell">Attendees</th>
+                        <th class="px-4 py-3 w-[28%]">Event</th>
+                        <th class="px-4 py-3 w-[12%]">Time</th>
+                        <th class="px-4 py-3 w-[15%]">Breakout Room(s)</th>
+                        <th class="px-4 py-3 w-[18%] hidden md:table-cell">Organizer</th>
+                        <th class="px-4 py-3 w-[17%] hidden md:table-cell">Attendees</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -106,6 +119,17 @@
                             $event->room->room_code }}</td>
                         <td class="px-4 py-3 truncate">{{ $event->event_name }}</td>
                         <td class="px-4 py-3 text-xs">{{ $event->start_time }} - {{ $event->end_time }}</td>
+                        <td class="px-4 py-3">
+                            <div class="flex flex-wrap gap-1">
+                                @forelse($event->breakoutRooms as $breakout)
+                                <span
+                                    class="bg-amber-100 text-amber-800 text-xs font-medium px-2 py-0.5 rounded dark:bg-amber-900 dark:text-amber-300">{{
+                                    $breakout->room?->room_code ?? '-' }}</span>
+                                @empty
+                                <span class="text-gray-300 dark:text-gray-600">-</span>
+                                @endforelse
+                            </div>
+                        </td>
                         <td class="px-4 py-3 hidden md:table-cell truncate">{{ $event->organizer ?? '-' }}</td>
                         <td class="px-4 py-3 hidden md:table-cell">{{ $event->attendees_count ?? '-' }}</td>
                     </tr>

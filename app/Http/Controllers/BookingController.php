@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\Booking;
+use App\Models\Event;
 use App\Models\Room;
 use App\Models\Cases;
 use App\Models\Contact;
@@ -12,6 +13,7 @@ use App\Models\BookingFeature;
 use App\Models\BookingBreakoutRoom;
 use App\Services\ActivityLogger;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\Rule;
 use Carbon\Carbon;
 
@@ -92,10 +94,28 @@ class BookingController extends Controller
             $allRooms = Room::where('status', 'active')->where('is_breakout', true)->where('id', '!=', $roomId)->orderedByType()->get();
             $contacts = Contact::orderBy('name')->get();
 
+            // Mark breakout rooms that are already occupied on this date/session
+            $sessionTimes = $this->sessionTimes($session);
+            $breakoutConflicts = $this->getBreakoutConflicts(
+                $allRooms->pluck('id')->all(),
+                $date,
+                $sessionTimes[0],
+                $sessionTimes[1]
+            );
+
+            $breakoutBlocked = [];
+            foreach ($breakoutConflicts as $conflictingRoomId => $sources) {
+                $reasons = [];
+                if (!empty($sources['booking_ids'])) $reasons[] = 'Booking';
+                if (!empty($sources['breakout_booking_ids'])) $reasons[] = 'Breakout';
+                if (!empty($sources['event_ids'])) $reasons[] = 'Event';
+                $breakoutBlocked[$conflictingRoomId] = implode(' / ', $reasons);
+            }
+
             return view('bookings.create', compact(
                 'date', 'pax', 'size', 'sizeLabel', 'displayPax',
                 'rooms', 'existingBookings', 'selectedRoom', 'session',
-                'features', 'allRooms', 'contacts'
+                'features', 'allRooms', 'contacts', 'breakoutBlocked'
             ));
         }
 
@@ -126,16 +146,12 @@ class BookingController extends Controller
             'booking_status' => 'required|in:tentative,confirmed',
             'features' => 'nullable|array',
             'breakout_rooms' => 'nullable|array',
+            'breakout_rooms.*' => 'nullable|integer|exists:rooms,id',
             'special_requirements' => 'nullable|string',
             'internal_notes' => 'nullable|string',
         ]);
 
-        $times = match($validated['session_type']) {
-            'full_day' => ['09:00:00', '17:00:00'],
-            'half_am' => ['09:00:00', '13:00:00'],
-            'half_pm' => ['14:00:00', '17:00:00'],
-            default => ['09:00:00', '17:00:00'],
-        };
+        $times = $this->sessionTimes($validated['session_type']);
 
         $conflict = Booking::where('room_id', $validated['room_id'])
             ->where('booking_date', $validated['booking_date'])
@@ -148,6 +164,34 @@ class BookingController extends Controller
 
         if ($conflict) {
             return back()->withInput()->with('error', 'This room is already booked for the selected time.');
+        }
+
+        $breakoutIds = $this->normalizeBreakoutRoomIds($validated['breakout_rooms'] ?? []);
+
+        if (in_array((int) $validated['room_id'], $breakoutIds, true)) {
+            return back()->withInput()->with('error', 'The main room cannot also be selected as a breakout room.');
+        }
+
+        $breakoutConflicts = $this->getBreakoutConflicts(
+            $breakoutIds,
+            $validated['booking_date'],
+            $times[0],
+            $times[1]
+        );
+
+        if (!empty($breakoutConflicts)) {
+            Log::warning('Breakout room conflict blocked booking creation', [
+                'booking_id_input' => $validated['booking_id'],
+                'main_room_id' => $validated['room_id'],
+                'date' => $validated['booking_date'],
+                'session_type' => $validated['session_type'],
+                'times' => $times,
+                'requested_breakout_rooms' => $breakoutIds,
+                'conflicts' => $breakoutConflicts,
+                'user_id' => auth()->id(),
+            ]);
+
+            return back()->withInput()->with('error', $this->breakoutConflictError($breakoutConflicts));
         }
 
         $case = null;
@@ -215,12 +259,8 @@ class BookingController extends Controller
             }
         }
 
-        if (!empty($validated['breakout_rooms'])) {
-            foreach ($validated['breakout_rooms'] as $breakoutRoomId) {
-                if ($breakoutRoomId) {
-                    BookingBreakoutRoom::create(['booking_id' => $booking->id, 'room_id' => $breakoutRoomId]);
-                }
-            }
+        foreach ($breakoutIds as $breakoutRoomId) {
+            BookingBreakoutRoom::create(['booking_id' => $booking->id, 'room_id' => $breakoutRoomId]);
         }
 
         return redirect()->route('bookings.index')->with('success', 'Booking created successfully.');
@@ -267,16 +307,12 @@ class BookingController extends Controller
             'booking_status' => 'required|in:tentative,confirmed,completed,cancelled',
             'features' => 'nullable|array',
             'breakout_rooms' => 'nullable|array',
+            'breakout_rooms.*' => 'nullable|integer|exists:rooms,id',
             'special_requirements' => 'nullable|string',
             'internal_notes' => 'nullable|string',
         ]);
 
-        $times = match($validated['session_type']) {
-            'full_day' => ['09:00:00', '17:00:00'],
-            'half_am' => ['09:00:00', '13:00:00'],
-            'half_pm' => ['14:00:00', '17:00:00'],
-            default => ['09:00:00', '17:00:00'],
-        };
+        $times = $this->sessionTimes($validated['session_type']);
 
         $conflict = Booking::where('room_id', $validated['room_id'])
             ->where('booking_date', $validated['booking_date'])
@@ -290,6 +326,38 @@ class BookingController extends Controller
 
         if ($conflict) {
             return back()->withInput()->with('error', 'This room is already booked for the selected time.');
+        }
+
+        $breakoutIds = $this->normalizeBreakoutRoomIds($validated['breakout_rooms'] ?? []);
+
+        if (in_array((int) $validated['room_id'], $breakoutIds, true)) {
+            return back()->withInput()->with('error', 'The main room cannot also be selected as a breakout room.');
+        }
+
+        if ($validated['booking_status'] !== 'cancelled') {
+            $breakoutConflicts = $this->getBreakoutConflicts(
+                $breakoutIds,
+                $validated['booking_date'],
+                $times[0],
+                $times[1],
+                $booking->id
+            );
+
+            if (!empty($breakoutConflicts)) {
+                Log::warning('Breakout room conflict blocked booking update', [
+                    'booking_record_id' => $booking->id,
+                    'booking_id' => $booking->booking_id,
+                    'main_room_id' => $validated['room_id'],
+                    'date' => $validated['booking_date'],
+                    'session_type' => $validated['session_type'],
+                    'times' => $times,
+                    'requested_breakout_rooms' => $breakoutIds,
+                    'conflicts' => $breakoutConflicts,
+                    'user_id' => auth()->id(),
+                ]);
+
+                return back()->withInput()->with('error', $this->breakoutConflictError($breakoutConflicts));
+            }
         }
 
         $case = null;
@@ -317,13 +385,8 @@ class BookingController extends Controller
         // Breakout rooms
         $oldBR = $booking->breakoutRooms->pluck('room.room_code')->sort()->values()->toArray();
         $booking->breakoutRooms()->delete();
-        if (!empty($validated['breakout_rooms'])) {
-            $validated['breakout_rooms'] = array_filter($validated['breakout_rooms']);
-            foreach ($validated['breakout_rooms'] as $breakoutRoomId) {
-                if ($breakoutRoomId) {
-                    BookingBreakoutRoom::create(['booking_id' => $booking->id, 'room_id' => $breakoutRoomId]);
-                }
-            }
+        foreach ($breakoutIds as $breakoutRoomId) {
+            BookingBreakoutRoom::create(['booking_id' => $booking->id, 'room_id' => $breakoutRoomId]);
         }
         $newBR = \App\Models\BookingBreakoutRoom::where('booking_id', $booking->id)
             ->with('room')->get()->pluck('room.room_code')->sort()->values()->toArray();
@@ -451,6 +514,27 @@ class BookingController extends Controller
                 ->with('error', 'Cannot restore: this room is already booked for the selected time.');
         }
 
+        $breakoutConflicts = $this->getBreakoutConflicts(
+            $booking->breakoutRooms()->pluck('room_id')->all(),
+            $booking->booking_date->toDateString(),
+            $booking->start_time,
+            $booking->end_time
+        );
+
+        if (!empty($breakoutConflicts)) {
+            Log::warning('Breakout room conflict blocked booking restore', [
+                'booking_record_id' => $booking->id,
+                'booking_id' => $booking->booking_id,
+                'date' => $booking->booking_date->toDateString(),
+                'times' => [$booking->start_time, $booking->end_time],
+                'conflicts' => $breakoutConflicts,
+                'user_id' => auth()->id(),
+            ]);
+
+            return redirect()->route('bookings.trashed')
+                ->with('error', 'Cannot restore: ' . $this->breakoutConflictError($breakoutConflicts));
+        }
+
         $booking->restore();
 
         return redirect()->route('bookings.trashed')->with('success', 'Booking restored successfully.');
@@ -466,5 +550,105 @@ class BookingController extends Controller
         $booking->forceDelete();
 
         return redirect()->route('bookings.trashed')->with('success', 'Booking permanently deleted.');
+    }
+
+    /**
+     * Resolve the time window for a booking session type.
+     */
+    private function sessionTimes(?string $session): array
+    {
+        return match ($session) {
+            'full_day' => ['09:00:00', '17:00:00'],
+            'half_am' => ['09:00:00', '13:00:00'],
+            'half_pm' => ['14:00:00', '17:00:00'],
+            default => ['09:00:00', '17:00:00'],
+        };
+    }
+
+    /**
+     * Normalize a submitted breakout_rooms[] array into unique, non-empty room IDs.
+     */
+    private function normalizeBreakoutRoomIds($breakoutRooms): array
+    {
+        if (!is_array($breakoutRooms)) {
+            return [];
+        }
+
+        return array_values(array_unique(array_map(
+            'intval',
+            array_filter($breakoutRooms, fn ($id) => $id !== null && $id !== '')
+        )));
+    }
+
+    /**
+     * Find rooms that are already occupied for the given date and time window,
+     * checking main-room bookings, other bookings' breakout rooms, and approved events.
+     *
+     * @return array<int, array{booking_ids?: array<int, string>, breakout_booking_ids?: array<int, string>, event_ids?: array<int, string>}>
+     */
+    private function getBreakoutConflicts(array $roomIds, string $date, string $startTime, string $endTime, ?int $excludeBookingId = null): array
+    {
+        $roomIds = array_values(array_unique(array_map('intval', array_filter($roomIds))));
+
+        if (empty($roomIds)) {
+            return [];
+        }
+
+        $mainConflicts = Booking::whereIn('room_id', $roomIds)
+            ->where('booking_date', $date)
+            ->where('booking_status', '!=', 'cancelled')
+            ->when($excludeBookingId, fn ($q) => $q->where('id', '!=', $excludeBookingId))
+            ->where('start_time', '<', $endTime)
+            ->where('end_time', '>', $startTime)
+            ->get(['id', 'booking_id', 'room_id']);
+
+        $breakoutConflicts = BookingBreakoutRoom::whereIn('room_id', $roomIds)
+            ->whereHas('booking', function ($q) use ($date, $startTime, $endTime, $excludeBookingId) {
+                $q->where('booking_date', $date)
+                    ->where('booking_status', '!=', 'cancelled')
+                    ->when($excludeBookingId, fn ($q2) => $q2->where('id', '!=', $excludeBookingId))
+                    ->where('start_time', '<', $endTime)
+                    ->where('end_time', '>', $startTime);
+            })
+            ->with('booking:id,booking_id')
+            ->get(['id', 'booking_id', 'room_id']);
+
+        $eventConflicts = Event::whereIn('room_id', $roomIds)
+            ->where('status', 'approved')
+            ->where('start_date', '<=', $date)
+            ->where('end_date', '>=', $date)
+            ->where('start_time', '<', $endTime)
+            ->where('end_time', '>', $startTime)
+            ->get(['id', 'event_name', 'room_id']);
+
+        $conflicts = [];
+
+        foreach ($mainConflicts as $booking) {
+            $conflicts[$booking->room_id]['booking_ids'][] = $booking->booking_id;
+        }
+
+        foreach ($breakoutConflicts as $breakout) {
+            $conflicts[$breakout->room_id]['breakout_booking_ids'][] = $breakout->booking?->booking_id ?? ('#' . $breakout->booking_id);
+        }
+
+        foreach ($eventConflicts as $event) {
+            $conflicts[$event->room_id]['event_ids'][] = $event->event_name;
+        }
+
+        return $conflicts;
+    }
+
+    /**
+     * Build a user-facing error message listing the conflicting breakout room codes.
+     */
+    private function breakoutConflictError(array $conflicts): string
+    {
+        $roomCodes = Room::whereIn('id', array_keys($conflicts))->pluck('room_code', 'id');
+
+        $labels = collect(array_keys($conflicts))
+            ->map(fn ($id) => $roomCodes[$id] ?? ('Room #' . $id))
+            ->implode(', ');
+
+        return 'Breakout room(s) already booked for the selected time: ' . $labels . '.';
     }
 }

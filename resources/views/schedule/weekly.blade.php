@@ -134,6 +134,10 @@
                                 <div class="font-semibold">{{ $claimant?->contact?->name ?? 'TBA' }}</div>
                                 <div class="text-[10px] opacity-75">v</div>
                                 <div class="font-semibold">{{ $respondent?->contact?->name ?? 'TBA' }}</div>
+                                @if($booking->breakoutRooms->isNotEmpty())
+                                <div class="text-[10px] font-semibold mt-0.5 opacity-90">BR: {{
+                                    $booking->breakoutRooms->pluck('room.room_code')->filter()->implode(', ') }}</div>
+                                @endif
                             </a>
                             <div id="{{ $ttId }}" role="tooltip"
                                 class="absolute z-10 invisible inline-block px-3 py-2 text-xs font-medium text-white bg-gray-900 rounded-lg shadow-sm opacity-0 tooltip dark:bg-gray-700 max-w-xs">
@@ -146,6 +150,9 @@
                                 @if($booking->features->isNotEmpty())
                                 <p>Features: {{ $booking->features->pluck('name')->implode(', ') }}</p>
                                 @endif
+                                @if($booking->breakoutRooms->isNotEmpty())
+                                <p>Breakout: {{ $booking->breakoutRooms->pluck('room.room_code')->filter()->implode(', ') }}</p>
+                                @endif
                                 <div class="tooltip-arrow" data-popper-arrow></div>
                             </div>
                             @endforeach
@@ -155,6 +162,10 @@
                                 data-tooltip-placement="bottom"
                                 class="block px-2 py-1.5 rounded font-medium no-underline bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-300 text-xs leading-tight">
                                 <div class="font-semibold">{{ $event->event_name }}</div>
+                                @if($event->breakoutRooms->isNotEmpty())
+                                <div class="text-[10px] font-semibold mt-0.5 opacity-90">BR: {{
+                                    $event->breakoutRooms->pluck('room.room_code')->filter()->implode(', ') }}</div>
+                                @endif
                             </a>
                             <div id="{{ $etId }}" role="tooltip"
                                 class="absolute z-10 invisible inline-block px-3 py-2 text-xs font-medium text-white bg-gray-900 rounded-lg shadow-sm opacity-0 tooltip dark:bg-gray-700 max-w-xs">
@@ -162,6 +173,9 @@
                                 <p>{{ $event->start_date->format('d M') }} - {{ $event->end_date->format('d M') }}</p>
                                 <p>{{ $event->start_time }} - {{ $event->end_time }}</p>
                                 <p>Organizer: {{ $event->organizer ?? '-' }}</p>
+                                @if($event->breakoutRooms->isNotEmpty())
+                                <p>Breakout: {{ $event->breakoutRooms->pluck('room.room_code')->filter()->implode(', ') }}</p>
+                                @endif
                                 <div class="tooltip-arrow" data-popper-arrow></div>
                             </div>
                             @endforeach
