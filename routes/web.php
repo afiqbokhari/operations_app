@@ -15,6 +15,7 @@ use App\Http\Controllers\RoleController;
 use App\Http\Controllers\ModuleController;
 use App\Http\Controllers\AdminController;
 use App\Http\Controllers\FrontDeskItemController;
+use App\Http\Controllers\CourierController;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/', function () {
@@ -34,11 +35,13 @@ Route::middleware('auth')->group(function () {
 
         // Legal Mail Log - MUST be before /mail/{frontDeskItem}
         Route::get('/mail/legal', [FrontDeskItemController::class, 'legalIndex'])->middleware('permission:front_desk.view')->name('mail.legal.index');
+        Route::get('/mail/legal/print', [FrontDeskItemController::class, 'legalPrint'])->middleware('permission:front_desk.view')->name('mail.legal.print');
         Route::post('/mail/legal/batch-collect', [FrontDeskItemController::class, 'legalBatchCollect'])->middleware('permission:front_desk.edit')->name('mail.legal.batch-collect');
         Route::post('/mail/legal/{frontDeskItem}/collect', [FrontDeskItemController::class, 'legalCollect'])->middleware('permission:front_desk.edit')->name('mail.legal.collect');
 
         // Mail Log
         Route::get('/mail', [FrontDeskItemController::class, 'index'])->middleware('permission:front_desk.view')->name('mail.index');
+        Route::get('/mail/print', [FrontDeskItemController::class, 'print'])->middleware('permission:front_desk.view')->name('mail.print');
         Route::get('/mail/create', [FrontDeskItemController::class, 'create'])->middleware('permission:front_desk.create')->name('mail.create');
         Route::get('/mail/{frontDeskItem}', [FrontDeskItemController::class, 'show'])->middleware('permission:front_desk.view')->name('mail.show');
         Route::post('/mail', [FrontDeskItemController::class, 'store'])->middleware('permission:front_desk.create')->name('mail.store');
@@ -48,6 +51,18 @@ Route::middleware('auth')->group(function () {
         Route::post('/mail/{frontDeskItem}/pass', [FrontDeskItemController::class, 'pass'])->middleware('permission:front_desk.edit')->name('mail.pass');
         Route::post('/mail/batch-pass', [FrontDeskItemController::class, 'batchPass'])->middleware('permission:front_desk.edit')->name('mail.batch-pass');
         Route::post('/mail/{frontDeskItem}/undo-pass', [FrontDeskItemController::class, 'undoPass'])->middleware('permission:front_desk.edit')->name('mail.undo-pass');
+
+        // Courier (outgoing documents handed to front desk for courier processing)
+        Route::prefix('courier')->name('courier.')->group(function () {
+            Route::get('/', [CourierController::class, 'index'])->middleware('permission:courier.view')->name('index');
+            Route::get('/create', [CourierController::class, 'create'])->middleware('permission:courier.create')->name('create');
+            Route::post('/', [CourierController::class, 'store'])->middleware('permission:courier.create')->name('store');
+            Route::get('/{courier}', [CourierController::class, 'show'])->middleware('permission:courier.view')->name('show');
+            Route::get('/{courier}/edit', [CourierController::class, 'edit'])->middleware('permission:courier.edit')->name('edit');
+            Route::put('/{courier}', [CourierController::class, 'update'])->middleware('permission:courier.edit')->name('update');
+            Route::patch('/{courier}/status', [CourierController::class, 'updateStatus'])->middleware('permission:courier.edit')->name('update-status');
+            Route::delete('/{courier}', [CourierController::class, 'destroy'])->middleware('permission:courier.delete')->name('destroy');
+        });
     });
 
     // Booking module
@@ -76,11 +91,15 @@ Route::middleware('auth')->group(function () {
 
         // Bookings
         Route::get('/bookings', [BookingController::class, 'index'])->middleware('permission:bookings.view')->name('bookings.index');
+        Route::get('/bookings/trashed', [BookingController::class, 'trashed'])->middleware('permission:bookings.view')->name('bookings.trashed');
         Route::get('/bookings/create', [BookingController::class, 'create'])->middleware('permission:bookings.create')->name('bookings.create');
         Route::post('/bookings', [BookingController::class, 'store'])->middleware('permission:bookings.create')->name('bookings.store');
         Route::get('/bookings/{booking}/edit', [BookingController::class, 'edit'])->middleware('permission:bookings.edit')->name('bookings.edit');
         Route::put('/bookings/{booking}', [BookingController::class, 'update'])->middleware('permission:bookings.edit')->name('bookings.update');
         Route::delete('/bookings/{booking}', [BookingController::class, 'destroy'])->middleware('permission:bookings.delete')->name('bookings.destroy');
+        Route::post('/bookings/{booking}/cancel', [BookingController::class, 'cancel'])->middleware('permission:bookings.edit')->name('bookings.cancel');
+        Route::post('/bookings/{id}/restore', [BookingController::class, 'restore'])->middleware('permission:bookings.delete')->name('bookings.restore');
+        Route::delete('/bookings/{id}/force', [BookingController::class, 'forceDelete'])->middleware('permission:bookings.delete')->name('bookings.force-delete');
 
         // Events
         Route::get('/events', [EventController::class, 'index'])->middleware('permission:events.view')->name('events.index');

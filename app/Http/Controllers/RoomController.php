@@ -52,7 +52,7 @@ class RoomController extends Controller
 
     public function destroy(Room $room)
     {
-        if ($room->bookings()->exists()) {
+        if ($room->bookings()->withTrashed()->exists()) {
             return redirect()->route('rooms.index')->with('error', 'Cannot delete room with existing bookings.');
         }
 

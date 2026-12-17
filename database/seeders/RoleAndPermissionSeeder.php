@@ -15,7 +15,7 @@ class RoleAndPermissionSeeder extends Seeder
         // Reset cached roles and permissions
         app(PermissionRegistrar::class)->forgetCachedPermissions();
 
-        $routeGroups = ['users', 'rooms', 'bookings', 'features', 'schedule', 'logs', 'permissions', 'events', 'menus', 'front_desk'];
+        $routeGroups = ['users', 'rooms', 'bookings', 'features', 'schedule', 'logs', 'permissions', 'events', 'menus', 'front_desk', 'courier'];
         $actions = ['view', 'create', 'edit', 'delete'];
 
         // Create every permission name as <group>.<action>, e.g. bookings.view

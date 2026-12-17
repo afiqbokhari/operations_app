@@ -12,6 +12,7 @@ use App\Models\BookingFeature;
 use App\Models\BookingBreakoutRoom;
 use App\Services\ActivityLogger;
 use Illuminate\Http\Request;
+use Illuminate\Validation\Rule;
 use Carbon\Carbon;
 
 class BookingController extends Controller
@@ -107,7 +108,11 @@ class BookingController extends Controller
     public function store(Request $request)
     {
         $validated = $request->validate([
-            'booking_id' => 'required|string|unique:bookings,booking_id',
+            'booking_id' => [
+                'required',
+                'string',
+                Rule::unique('bookings', 'booking_id')->whereNull('deleted_at'),
+            ],
             'room_id' => 'required|exists:rooms,id',
             'booking_date' => 'required|date',
             'session_type' => 'required|in:full_day,half_am,half_pm',
@@ -384,9 +389,82 @@ class BookingController extends Controller
         return redirect()->route('bookings.edit', $booking)->with('success', 'Booking updated successfully.');
     }
 
+    public function cancel(Booking $booking)
+    {
+        if ($booking->booking_status === 'cancelled') {
+            return redirect()->route('bookings.index')->with('error', 'Booking is already cancelled.');
+        }
+
+        $oldStatus = $booking->booking_status;
+
+        $booking->update(['booking_status' => 'cancelled']);
+
+        \App\Services\ActivityLogger::log(
+            'Booking',
+            $booking->id,
+            'updated',
+            ['Status: ' . ucfirst($oldStatus) . ' → Cancelled']
+        );
+
+        return redirect()->route('bookings.index')->with('success', 'Booking cancelled.');
+    }
+
     public function destroy(Booking $booking)
     {
-        $booking->update(['booking_status' => 'cancelled']);
-        return redirect()->route('bookings.index')->with('success', 'Booking cancelled.');
+        $booking->delete();
+
+        return redirect()->route('bookings.index')->with('success', 'Booking deleted.');
+    }
+
+    public function trashed(Request $request)
+    {
+        $bookings = Booking::onlyTrashed()
+            ->with(['room', 'case', 'participants.contact'])
+            ->when($request->search, function ($query, $search) {
+                $query->where(function ($q) use ($search) {
+                    $q->where('booking_id', 'like', "%{$search}%")
+                        ->orWhereHas('case', function ($cq) use ($search) {
+                            $cq->where('reference_number', 'like', "%{$search}%");
+                        });
+                });
+            })
+            ->orderByDesc('deleted_at')
+            ->paginate(20)
+            ->withQueryString();
+
+        return view('bookings.trashed', compact('bookings'));
+    }
+
+    public function restore(int $id)
+    {
+        $booking = Booking::onlyTrashed()->findOrFail($id);
+
+        $conflict = Booking::where('room_id', $booking->room_id)
+            ->where('booking_date', $booking->booking_date->toDateString())
+            ->where('booking_status', '!=', 'cancelled')
+            ->where('start_time', '<', $booking->end_time)
+            ->where('end_time', '>', $booking->start_time)
+            ->exists();
+
+        if ($conflict) {
+            return redirect()->route('bookings.trashed')
+                ->with('error', 'Cannot restore: this room is already booked for the selected time.');
+        }
+
+        $booking->restore();
+
+        return redirect()->route('bookings.trashed')->with('success', 'Booking restored successfully.');
+    }
+
+    public function forceDelete(int $id)
+    {
+        $booking = Booking::onlyTrashed()->findOrFail($id);
+
+        $booking->participants()->delete();
+        $booking->breakoutRooms()->delete();
+        $booking->features()->detach();
+        $booking->forceDelete();
+
+        return redirect()->route('bookings.trashed')->with('success', 'Booking permanently deleted.');
     }
 }

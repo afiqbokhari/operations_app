@@ -5,11 +5,29 @@
 
     <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center mb-6 gap-4">
         <h1 class="text-2xl font-bold text-gray-900 dark:text-white">Bookings</h1>
-        <a href="{{ route('bookings.create') }}"
-            class="text-white bg-blue-700 hover:bg-blue-800 focus:ring-4 focus:ring-blue-300 font-medium rounded-lg text-sm px-5 py-2.5 dark:bg-blue-600 dark:hover:bg-blue-700">
-            + New Booking
-        </a>
+        <div class="flex items-center gap-2">
+            @if(auth()->user()->can('bookings.delete'))
+            <a href="{{ route('bookings.trashed') }}"
+                class="text-gray-700 bg-white hover:bg-gray-100 border border-gray-200 focus:ring-4 focus:ring-gray-200 font-medium rounded-lg text-sm px-5 py-2.5 dark:bg-gray-700 dark:text-gray-300 dark:border-gray-500 dark:hover:bg-gray-600">
+                Deleted Bookings
+            </a>
+            @endif
+            <a href="{{ route('bookings.create') }}"
+                class="text-white bg-blue-700 hover:bg-blue-800 focus:ring-4 focus:ring-blue-300 font-medium rounded-lg text-sm px-5 py-2.5 dark:bg-blue-600 dark:hover:bg-blue-700">
+                + New Booking
+            </a>
+        </div>
     </div>
+
+    @if(session('success'))
+    <div class="flex items-center p-4 mb-4 text-sm text-green-800 rounded-lg bg-green-50 dark:bg-gray-800 dark:text-green-400"
+        role="alert">{{ session('success') }}</div>
+    @endif
+
+    @if(session('error'))
+    <div class="flex items-center p-4 mb-4 text-sm text-red-800 rounded-lg bg-red-50 dark:bg-gray-800 dark:text-red-400"
+        role="alert">{{ session('error') }}</div>
+    @endif
 
     {{-- Search & Filters --}}
     <div class="bg-white dark:bg-gray-800 shadow-md rounded-lg p-4 mb-6">
@@ -100,10 +118,15 @@
                                 class="px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-100 border border-blue-200 rounded-s-lg hover:bg-blue-200 dark:bg-blue-900 dark:text-blue-300 dark:border-blue-700 dark:hover:bg-blue-800 no-underline">View</a>
                             <a href="{{ route('bookings.edit', $booking) }}"
                                 class="px-3 py-1.5 text-xs font-medium text-green-700 bg-green-100 border-t border-b border-green-200 hover:bg-green-200 dark:bg-green-900 dark:text-green-300 dark:border-green-700 dark:hover:bg-green-800 no-underline">Edit</a>
+                            <form action="{{ route('bookings.cancel', $booking) }}" method="POST"
+                                onsubmit="return confirm('Cancel this booking?');" class="flex">@csrf
+                                <button
+                                    class="px-3 py-1.5 text-xs font-medium text-yellow-700 bg-yellow-100 border-t border-b border-yellow-200 hover:bg-yellow-200 dark:bg-yellow-900 dark:text-yellow-300 dark:border-yellow-700 dark:hover:bg-yellow-800">Cancel</button>
+                            </form>
                             <form action="{{ route('bookings.destroy', $booking) }}" method="POST"
-                                onsubmit="return confirm('Cancel this booking?');" class="inline">@csrf
+                                onsubmit="return confirm('Delete this booking? It can be restored later.');" class="flex">@csrf
                                 @method('DELETE') <button
-                                    class="px-3 py-1.5 text-xs font-medium text-red-700 bg-red-100 border border-red-200 rounded-e-lg hover:bg-red-200 dark:bg-red-900 dark:text-red-300 dark:border-red-700 dark:hover:bg-red-800">Cancel</button>
+                                    class="px-3 py-1.5 text-xs font-medium text-red-700 bg-red-100 border border-red-200 rounded-e-lg hover:bg-red-200 dark:bg-red-900 dark:text-red-300 dark:border-red-700 dark:hover:bg-red-800">Delete</button>
                             </form>
                         </div>
                     </td>

@@ -9,9 +9,28 @@
 
     <h1 class="text-2xl font-bold text-gray-900 dark:text-white mb-6">Log New Mail / Package</h1>
 
+    @php
+        $bulkDefaults = session('bulk_defaults', []);
+    @endphp
+
     <div class="bg-white dark:bg-gray-800 shadow-md rounded-lg p-6">
-        <form method="POST" action="{{ route('front-desk.mail.store') }}">
+        <form method="POST" action="{{ route('front-desk.mail.store') }}"
+            x-data="{ bulk: {{ old('bulk_mode') ? 'true' : 'false' }} }">
             @csrf
+
+            {{-- Bulk / continuous mode toggle --}}
+            <div class="mb-6 rounded-lg border border-gray-300 bg-gray-50 p-4 dark:border-gray-600 dark:bg-gray-900">
+                <label for="bulk_mode" class="inline-flex items-center gap-3 cursor-pointer select-none">
+                    <input type="checkbox" name="bulk_mode" id="bulk_mode" value="1" x-model="bulk"
+                        class="w-4 h-4 rounded border-gray-300 bg-gray-100 text-blue-600 focus:ring-blue-500 focus:ring-2 dark:border-gray-500 dark:bg-gray-700 dark:ring-offset-gray-900">
+                    <span class="text-sm font-medium text-gray-900 dark:text-white">Bulk mode</span>
+                </label>
+                <p class="mt-2 text-xs leading-relaxed text-gray-600 dark:text-gray-300"
+                    x-text="bulk
+                        ? 'Enabled — each save logs the item and returns to this form to log the next one.'
+                        : 'Enable to log multiple items one after another without leaving this page.'">
+                </p>
+            </div>
 
             <div class="grid gap-6 mb-6 md:grid-cols-2">
                 {{-- Date Received --}}
@@ -19,7 +38,7 @@
                     <label for="date_received" class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">Date
                         Received *</label>
                     <input type="date" name="date_received" id="date_received"
-                        value="{{ old('date_received', date('Y-m-d')) }}" required
+                        value="{{ old('date_received', $bulkDefaults['date_received'] ?? date('Y-m-d')) }}" required
                         class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:text-white">
                     @error('date_received')<p class="mt-1 text-sm text-red-600">{{ $message }}</p>@enderror
                 </div>
@@ -31,7 +50,7 @@
                         class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:text-white">
                         <option value="">-- Select Batch --</option>
                         @foreach([1 => '8:30AM-10AM', 2 => '10AM-12PM', 3 => '12PM-2:30PM', 4 => '2:30PM-4PM', 5 => '4PM-5:30PM'] as $num => $time)
-                            <option value="{{ $num }}" {{ old('batch_number', App\Models\FrontDeskItem::getCurrentBatchNumber()) == $num ? 'selected' : '' }}>
+                            <option value="{{ $num }}" {{ old('batch_number', $bulkDefaults['batch_number'] ?? App\Models\FrontDeskItem::getCurrentBatchNumber()) == $num ? 'selected' : '' }}>
                                 Batch {{ $num }} ({{ $time }})
                             </option>
                         @endforeach
@@ -45,10 +64,11 @@
                         class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">Received Via *</label>
                     <select name="received_via" id="received_via" required
                         class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:text-white">
-                        <option value="Hand Delivery" {{ old('received_via')==='Hand Delivery' ? 'selected' : '' }}>Hand
+                        @php $via = old('received_via', $bulkDefaults['received_via'] ?? 'Hand Delivery'); @endphp
+                        <option value="Hand Delivery" {{ $via === 'Hand Delivery' ? 'selected' : '' }}>Hand
                             Delivery</option>
-                        <option value="Courier" {{ old('received_via')==='Courier' ? 'selected' : '' }}>Courier</option>
-                        <option value="Post" {{ old('received_via')==='Post' ? 'selected' : '' }}>Post</option>
+                        <option value="Courier" {{ $via === 'Courier' ? 'selected' : '' }}>Courier</option>
+                        <option value="Post" {{ $via === 'Post' ? 'selected' : '' }}>Post</option>
                     </select>
                     @error('received_via')<p class="mt-1 text-sm text-red-600">{{ $message }}</p>@enderror
                 </div>
@@ -140,9 +160,9 @@
                     <label for="passed_to" class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">Passed To</label>
                     <select name="passed_to" id="passed_to"
                         class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:text-white">
-                        <option value="">-- Select User --</option>
+                        <option value=""></option>
                         @foreach($legalUsers as $user)
-                            <option value="{{ $user->id }}" {{ old('passed_to') == $user->id ? 'selected' : '' }}>
+                            <option value="{{ $user->id }}" {{ old('passed_to', $bulkDefaults['passed_to'] ?? null) == $user->id ? 'selected' : '' }}>
                                 {{ $user->name }}
                             </option>
                         @endforeach
@@ -152,7 +172,7 @@
 
                 {{-- Matter (autofill) --}}
                 <div>
-                    <label for="matter_id" class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">Matter / Case Reference</label>
+                    <label for="matter_id" class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">Matter Between</label>
                     <div x-data="{ 
                         open: false, 
                         search: '', 
@@ -213,7 +233,7 @@
 
                 {{-- Case Reference --}}
                 <div>
-                    <label for="case_reference" class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">Case Reference</label>
+                    <label for="case_reference" class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">Case Reference Number</label>
                     <input type="text" name="case_reference" id="case_reference" 
                         value="{{ old('case_reference') }}" 
                         maxlength="20"
@@ -289,7 +309,7 @@
                 </a>
                 <button type="submit"
                     class="text-white bg-blue-700 hover:bg-blue-800 focus:ring-4 focus:outline-none focus:ring-blue-300 font-medium rounded-lg text-sm px-5 py-2.5 dark:bg-blue-600 dark:hover:bg-blue-700">
-                    Log Item
+                    <span x-text="bulk ? 'Log & Add Another' : 'Log Item'">Log Item</span>
                 </button>
             </div>
         </form>
