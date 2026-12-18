@@ -98,7 +98,7 @@
                     <th class="px-4 py-3 w-20">Room</th>
                     @foreach($weekDays as $day)
                     <th
-                        class="px-2 py-3 text-center w-[calc((100%-5rem)/7)] {{ $day->isToday() ? 'bg-blue-50 dark:bg-blue-900' : '' }}">
+                        class="px-2 py-3 text-center w-[calc((100%-5rem)/7)] {{ $day->isToday() ? 'bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-300 dark:bg-amber-900/30 dark:text-amber-300 dark:ring-amber-700' : '' }}">
                         {{ $day->format('D') }}<br>{{ $day->format('d') }}
                     </th>
                     @endforeach
@@ -116,13 +116,20 @@
                     $dayEvents = $events[$room->id][$day->toDateString()] ?? collect();
                     @endphp
                     <td
-                        class="px-2 py-2 text-center text-xs align-top {{ $day->isToday() ? 'bg-blue-50 dark:bg-blue-900' : '' }}">
+                        class="px-2 py-2 text-center text-xs align-top {{ $day->isToday() ? 'bg-amber-50 ring-1 ring-inset ring-amber-300 dark:bg-amber-900/30 dark:ring-amber-700' : '' }}">
                         @if($dayBookings->isNotEmpty() || $dayEvents->isNotEmpty())
                         <div class="space-y-2">
                             @foreach($dayBookings as $booking)
                             @php
                             $claimant = $booking->participants->where('role', 'claimant')->first();
+                            $claimantSol = $booking->participants->where('role', 'claimant_solicitor')->first();
                             $respondent = $booking->participants->where('role', 'respondent')->first();
+                            $respondentSol = $booking->participants->where('role', 'respondent_solicitor')->first();
+                            $arbitrators = $booking->participants
+                                ->whereIn('role', ['presiding_arbitrator', 'co_arbitrator'])
+                                ->pluck('contact.name')
+                                ->filter()
+                                ->implode(', ');
                             $ttId = 'tt-booking-' . $booking->id;
                             @endphp
                             <a href="{{ route('bookings.edit', $booking) }}" data-tooltip-target="{{ $ttId }}"
@@ -138,20 +145,35 @@
                                 <div class="text-[10px] font-semibold mt-0.5 opacity-90">BR: {{
                                     $booking->breakoutRooms->pluck('room.room_code')->filter()->implode(', ') }}</div>
                                 @endif
+                                @if($booking->features->isNotEmpty())
+                                <div class="text-[10px] font-semibold mt-0.5 opacity-90"
+                                    title="Features: {{ $booking->features->pluck('name')->implode(', ') }}">F: {{
+                                    $booking->features->pluck('name')->implode(', ') }}</div>
+                                @endif
                             </a>
                             <div id="{{ $ttId }}" role="tooltip"
-                                class="absolute z-10 invisible inline-block px-3 py-2 text-xs font-medium text-white bg-gray-900 rounded-lg shadow-sm opacity-0 tooltip dark:bg-gray-700 max-w-xs">
-                                <p class="font-bold">{{ $booking->booking_id }}</p>
-                                <p>{{ $claimant?->contact?->name ?? '-' }} v {{ $respondent?->contact?->name ?? '-' }}
+                                class="absolute z-10 invisible inline-block px-3 py-2 text-xs font-medium text-white bg-gray-900 rounded-lg shadow-sm opacity-0 tooltip dark:bg-gray-700 max-w-xs text-left">
+                                <p class="font-bold">{{ $booking->booking_id }}@if($booking->case?->reference_number)<span
+                                        class="font-normal opacity-75"> · {{ $booking->case->reference_number }}</span>@endif
                                 </p>
-                                <p>Arbitrator: {{ $arbitrators ?? '-' }}</p>
-                                <p>{{ \Carbon\Carbon::parse($booking->start_time)->format('H:i') }} - {{
+                                <p class="mt-1"><span class="opacity-75">Session:</span> {{ match($booking->session_type) { 'full_day' => 'Full Day', 'half_am' => 'AM', 'half_pm' => 'PM', 'overtime' => 'OT', default => $booking->session_type ?? '-' } }}</p>
+                                <p><span class="opacity-75">Time:</span> {{
+                                    \Carbon\Carbon::parse($booking->start_time)->format('H:i') }} - {{
                                     \Carbon\Carbon::parse($booking->end_time)->format('H:i') }}</p>
+                                <p><span class="opacity-75">Claimant:</span> {{ $claimant?->contact?->name ?? '-' }}</p>
+                                @if($claimantSol?->contact?->name)
+                                <p><span class="opacity-75">Claimant's solicitor:</span> {{ $claimantSol->contact->name }}</p>
+                                @endif
+                                <p><span class="opacity-75">Respondent:</span> {{ $respondent?->contact?->name ?? '-' }}</p>
+                                @if($respondentSol?->contact?->name)
+                                <p><span class="opacity-75">Respondent's solicitor:</span> {{ $respondentSol->contact->name }}</p>
+                                @endif
+                                <p><span class="opacity-75">Arbitrator(s):</span> {{ $arbitrators ?: '-' }}</p>
                                 @if($booking->features->isNotEmpty())
-                                <p>Features: {{ $booking->features->pluck('name')->implode(', ') }}</p>
+                                <p><span class="opacity-75">Features:</span> {{ $booking->features->pluck('name')->implode(', ') }}</p>
                                 @endif
                                 @if($booking->breakoutRooms->isNotEmpty())
-                                <p>Breakout: {{ $booking->breakoutRooms->pluck('room.room_code')->filter()->implode(', ') }}</p>
+                                <p><span class="opacity-75">Breakout:</span> {{ $booking->breakoutRooms->pluck('room.room_code')->filter()->implode(', ') }}</p>
                                 @endif
                                 <div class="tooltip-arrow" data-popper-arrow></div>
                             </div>
@@ -166,6 +188,11 @@
                                 <div class="text-[10px] font-semibold mt-0.5 opacity-90">BR: {{
                                     $event->breakoutRooms->pluck('room.room_code')->filter()->implode(', ') }}</div>
                                 @endif
+                                @if($event->features->isNotEmpty())
+                                <div class="text-[10px] font-semibold mt-0.5 opacity-90"
+                                    title="Features: {{ $event->features->pluck('name')->implode(', ') }}">F: {{
+                                    $event->features->pluck('name')->implode(', ') }}</div>
+                                @endif
                             </a>
                             <div id="{{ $etId }}" role="tooltip"
                                 class="absolute z-10 invisible inline-block px-3 py-2 text-xs font-medium text-white bg-gray-900 rounded-lg shadow-sm opacity-0 tooltip dark:bg-gray-700 max-w-xs">
@@ -173,6 +200,9 @@
                                 <p>{{ $event->start_date->format('d M') }} - {{ $event->end_date->format('d M') }}</p>
                                 <p>{{ $event->start_time }} - {{ $event->end_time }}</p>
                                 <p>Organizer: {{ $event->organizer ?? '-' }}</p>
+                                @if($event->features->isNotEmpty())
+                                <p>Features: {{ $event->features->pluck('name')->implode(', ') }}</p>
+                                @endif
                                 @if($event->breakoutRooms->isNotEmpty())
                                 <p>Breakout: {{ $event->breakoutRooms->pluck('room.room_code')->filter()->implode(', ') }}</p>
                                 @endif
